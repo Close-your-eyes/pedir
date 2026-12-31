@@ -1,0 +1,33 @@
+Package: pedir
+Type: Package
+Title: Generation-Aligned Pedigree Graphs
+Version: 0.1.0
+Authors@R: 
+    person(given = "Christopher Mark",
+           family = "Skopnik",
+           role = c("aut", "cre"),
+           email = "vonskopnik@pm.me",
+           comment = c(ORCID = "0000-0002-6089-4769"))
+Description: Constructs pedigree graphs from parent-child records, assigns
+    genealogical generations, and optimizes layered layouts subject to
+    spouse spacing and edge-crossing constraints. Provides functions for
+    plotting the resulting pedigrees using ggraph.
+License: GPL-3
+Encoding: UTF-8
+Depends:
+    R (>= 4.1.0)
+Imports:
+    ggplot2,
+    ggraph,
+    igraph,
+    nloptr,
+    rlang,
+    tibble
+Suggests:
+    brathering,
+    igsc,
+    randomNames,
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3
+Config/roxygen2/version: 8.1.1
+Roxygen: list(markdown = TRUE)
