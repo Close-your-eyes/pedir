@@ -17,6 +17,13 @@
 #'   name.order = "first.last", name.sep = " ")` for full names.
 #'   The generator sets `gender` internally, so do not supply
 #'   `gender` or `n` in this list.
+#' @param pick_randomNames_args Named list of additional options passed to
+#'   `igsc::pick_randomNames()`, such as `list(min_name_nchar = 4,
+#'   letters_only = TRUE)`. Its nested `randomNames_args` option, when
+#'   supplied, takes precedence over the direct `randomNames_args`.
+#'   Requested names to avoid are combined with names already assigned;
+#'   underscores are always excluded and the sample size is controlled
+#'   internally.
 #'
 #' @details
 #' For two or more generations, the simulation starts with a founder pair
@@ -52,13 +59,14 @@
 #'     n_individuals = 20,
 #'     seed = 42
 #'   )
-#'   pedigree <- pedigree_from_df(family, n_orders = 5)
+#'   pedigree <- pedigree_from_df(family, n_orders = 5, use_genderize = FALSE)
 #'   pedigree$plot
 #' }
 random_pedigree_df <- function(n_generations = 4L,
                                n_individuals = 30L,
                                seed = NULL,
-                               randomNames_args = list(which.names = "first")) {
+                               randomNames_args = list(which.names = "first"),
+                               pick_randomNames_args = list()) {
     valid_count <- function(x) {
         is.numeric(x) && length(x) == 1L && is.finite(x) &&
             x >= 1 && x <= .Machine$integer.max && x == floor(x)
@@ -71,14 +79,13 @@ random_pedigree_df <- function(n_generations = 4L,
         stop("At least 2 * n_generations - 1 individuals are required.",
              call. = FALSE)
     }
-    if (!is.list(randomNames_args) ||
-        (length(randomNames_args) &&
-         (is.null(names(randomNames_args)) ||
-          anyNA(names(randomNames_args)) ||
-          any(!nzchar(names(randomNames_args))) ||
-          anyDuplicated(names(randomNames_args))))) {
-        stop("randomNames_args must be a named list.", call. = FALSE)
+    pick_randomNames_args <- validate_subfunction_args(
+        pick_randomNames_args, "pick_randomNames_args", reserved = "n"
+    )
+    if ("randomNames_args" %in% names(pick_randomNames_args)) {
+        randomNames_args <- pick_randomNames_args$randomNames_args
     }
+    randomNames_args <- validate_subfunction_args(randomNames_args, "randomNames_args")
     if (any(c("gender", "n") %in% names(randomNames_args))) {
         stop("Do not supply gender or n in randomNames_args.", call. = FALSE)
     }
@@ -117,6 +124,18 @@ random_pedigree_df <- function(n_generations = 4L,
         stop("random_pedigree_df() requires installed packages igsc, randomNames and brathering.",
              call. = FALSE)
     }
+
+    pick_randomNames_args <- validate_subfunction_args(
+        pick_randomNames_args, "pick_randomNames_args",
+        igsc::pick_randomNames, reserved = "n"
+    )
+    if (!is.null(pick_randomNames_args$avoid_chars) &&
+        !is.character(pick_randomNames_args$avoid_chars)) {
+        stop("pick_randomNames_args$avoid_chars must be a character vector.",
+             call. = FALSE)
+    }
+    requested_avoid <- pick_randomNames_args$names_to_avoid
+    pick_randomNames_args$avoid_chars <- unique(c("_", pick_randomNames_args$avoid_chars))
 
     n <- as.integer(n_individuals)
     sex <- integer(n)
@@ -190,12 +209,12 @@ random_pedigree_df <- function(n_generations = 4L,
     females <- which(sex == 2L)
     pick <- function(indices, gender, names_to_avoid = NULL) {
         if (!length(indices)) return(character())
-        sampled <- igsc::pick_randomNames(
-            n = length(indices),
-            names_to_avoid = names_to_avoid,
-            avoid_chars = "_",
-            randomNames_args = c(randomNames_args, list(gender = gender))
+        args <- overlay_subfunction_args(
+            pick_randomNames_args,
+            list(names_to_avoid = unique(c(requested_avoid, names_to_avoid)),
+                 randomNames_args = c(randomNames_args, list(gender = gender)))
         )
+        sampled <- do.call(igsc::pick_randomNames, c(list(n = length(indices)), args))
         sampled[seq_along(indices)]
     }
     id[males] <- pick(males, 0L)

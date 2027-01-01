@@ -4,7 +4,12 @@
 \alias{assign_generations}
 \title{Assign generations to pedigree vertices}
 \usage{
-assign_generations(edges, intermediate = FALSE, include_couples = intermediate)
+assign_generations(
+  edges,
+  intermediate = TRUE,
+  include_couples = intermediate,
+  couple_height = 0.5
+)
 }
 \arguments{
 \item{edges}{A data frame with character-coercible columns \code{from} and
@@ -12,12 +17,18 @@ assign_generations(edges, intermediate = FALSE, include_couples = intermediate)
 to a child. Couple names contain an underscore (\verb{_}); individual
 names must not contain underscores.}
 
-\item{intermediate}{Logical. If \code{TRUE}, place couple nodes half a
-generation after their members and half a generation before their
-children. Otherwise, a couple shares its members' generation.}
+\item{intermediate}{Logical. If \code{TRUE} (the default), position couple
+nodes using \code{couple_height}. Otherwise, couple nodes share their
+members' generation regardless of \code{couple_height}.}
 
 \item{include_couples}{Logical. Include couple nodes in the result.
 Defaults to the value of \code{intermediate}.}
+
+\item{couple_height}{Numeric value between 0 and 1 inclusive.
+The position of a couple node relative to its parents' generation,
+when \code{intermediate = TRUE}. At 0, a couple is at the same height as
+its parents; at 0.5 (the default), it is halfway between generations;
+at 1, it is at its children's generation.}
 }
 \value{
 A tibble with columns \code{name} (vertex name) and \code{generation}
@@ -35,6 +46,8 @@ ancestors occur at different depths in the input. The oldest
 individual in each connected component is assigned generation 1.
 Independent components have no inferred generation offset relative to
 each other. Inconsistent generation paths cause an error.
+Couple height is a display offset applied after determining integer
+generations, so changing it does not change individual generations.
 }
 \examples{
 edges <- data.frame(
@@ -42,7 +55,8 @@ edges <- data.frame(
   to = c("A_B", "A_B", "C")
 )
 assign_generations(edges)
-assign_generations(edges, intermediate = TRUE)
+assign_generations(edges, intermediate = TRUE, couple_height = 0.25)
+assign_generations(edges, couple_height = 0)
 }
 \seealso{
 \code{\link[=make_graph]{make_graph()}}, \code{\link[=optimize_pedigree_layout]{optimize_pedigree_layout()}}

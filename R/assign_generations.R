@@ -7,11 +7,16 @@
 #'   `to`. Each edge must connect an individual to a couple, or a couple
 #'   to a child. Couple names contain an underscore (`_`); individual
 #'   names must not contain underscores.
-#' @param intermediate Logical. If `TRUE`, place couple nodes half a
-#'   generation after their members and half a generation before their
-#'   children. Otherwise, a couple shares its members' generation.
+#' @param intermediate Logical. If `TRUE` (the default), position couple
+#'   nodes using `couple_height`. Otherwise, couple nodes share their
+#'   members' generation regardless of `couple_height`.
 #' @param include_couples Logical. Include couple nodes in the result.
 #'   Defaults to the value of `intermediate`.
+#' @param couple_height Numeric value between 0 and 1 inclusive.
+#'   The position of a couple node relative to its parents' generation,
+#'   when `intermediate = TRUE`. At 0, a couple is at the same height as
+#'   its parents; at 0.5 (the default), it is halfway between generations;
+#'   at 1, it is at its children's generation.
 #'
 #' @details
 #' Generation differences are propagated along edges in both directions,
@@ -20,6 +25,8 @@
 #' individual in each connected component is assigned generation 1.
 #' Independent components have no inferred generation offset relative to
 #' each other. Inconsistent generation paths cause an error.
+#' Couple height is a display offset applied after determining integer
+#' generations, so changing it does not change individual generations.
 #'
 #' @return A tibble with columns `name` (vertex name) and `generation`
 #'   (numeric generation), sorted by generation and name. An empty edge
@@ -33,10 +40,12 @@
 #'   to = c("A_B", "A_B", "C")
 #' )
 #' assign_generations(edges)
-#' assign_generations(edges, intermediate = TRUE)
+#' assign_generations(edges, intermediate = TRUE, couple_height = 0.25)
+#' assign_generations(edges, couple_height = 0)
 assign_generations <- function(edges,
-                               intermediate = FALSE,
-                               include_couples = intermediate) {
+                               intermediate = TRUE,
+                               include_couples = intermediate,
+                               couple_height = 0.5) {
     if (!is.data.frame(edges) || !all(c("from", "to") %in% names(edges))) {
         stop("edges must be a data frame with from and to columns.", call. = FALSE)
     }
@@ -44,6 +53,11 @@ assign_generations <- function(edges,
         is.na(intermediate) || !is.logical(include_couples) ||
         length(include_couples) != 1L || is.na(include_couples)) {
         stop("intermediate and include_couples must be TRUE or FALSE.", call. = FALSE)
+    }
+    if (!is.numeric(couple_height) || length(couple_height) != 1L ||
+        !is.finite(couple_height) || couple_height < 0 || couple_height > 1) {
+        stop("couple_height must be a finite number between 0 and 1.",
+             call. = FALSE)
     }
     from <- as.character(edges$from)
     to <- as.character(edges$to)
@@ -62,8 +76,10 @@ assign_generations <- function(edges,
         return(tibble::tibble(name = character(), generation = integer()))
     }
 
-    # Edges may be traversed forward or backward with opposite differences.
-    delta <- if (intermediate) rep(0.5, length(from)) else ifelse(from_couple, 1L, 0L)
+    # Solve integer genealogical generations first. Apply the display
+    # offset to couple nodes only after traversing the entire graph, so
+    # arbitrary decimal offsets cannot cause floating-point conflicts.
+    delta <- ifelse(from_couple, 1L, 0L)
     arc_from <- c(from, to)
     arc_to <- c(to, from)
     arc_delta <- c(delta, -delta)
@@ -97,7 +113,12 @@ assign_generations <- function(edges,
             min(generation[individuals]) + 1L
     }
 
-    keep <- include_couples | !grepl("_", nodes, fixed = TRUE)
+    is_couple <- grepl("_", nodes, fixed = TRUE)
+    if (intermediate) {
+        generation[is_couple] <- generation[is_couple] + couple_height
+    }
+
+    keep <- include_couples | !is_couple
     result <- tibble::tibble(name = nodes[keep],
                              generation = unname(generation[keep]))
     result[order(result$generation, result$name), , drop = FALSE]

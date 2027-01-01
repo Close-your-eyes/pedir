@@ -17,7 +17,7 @@ test_that("a random pedigree has the exact requested dimensions and generations"
             expect_true(all(is.na(df$mother) == is.na(df$father)))
             expect_true(all(stats::na.omit(df$mother) %in% df$id))
             expect_true(all(stats::na.omit(df$father) %in% df$id))
-            graph <- make_graph(df)$graph
+            graph <- make_graph(use_genderize = FALSE, df)$graph
             gen <- igraph::V(graph)$gen[!igraph::V(graph)$is_couple]
             expect_equal(sort(unique(gen)), as.numeric(seq_len(g)))
             expect_equal(sum(!igraph::V(graph)$is_couple), n)
@@ -32,7 +32,7 @@ test_that("generated pedigrees can be laid out and plotted", {
     skip_name_packages()
     for (seed in 1:5) {
         df <- random_pedigree_df(4, 25, seed = seed)
-        result <- pedigree_from_df(df, n_orders = 3)
+        result <- pedigree_from_df(use_genderize = FALSE, df, n_orders = 3)
         expect_s3_class(result$layout, "layout_ggraph")
         expect_s3_class(result$plot, "ggplot")
         expect_no_error(ggplot2::ggplot_build(result$plot))
@@ -93,5 +93,5 @@ test_that("full names are supported through randomNames_args", {
     )
     expect_true(all(grepl(" ", df$id, fixed = TRUE)))
     expect_equal(length(unique(df$id)), 15L)
-    expect_no_error(make_graph(df))
+    expect_no_error(make_graph(use_genderize = FALSE, df))
 })

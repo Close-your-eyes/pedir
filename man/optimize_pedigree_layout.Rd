@@ -10,21 +10,26 @@ optimize_pedigree_layout(
   node_spacing = 1,
   spouse_spacing = node_spacing,
   n_orders = 250L,
-  seed = 1L
+  seed = 1L,
+  create_layout_args = list(),
+  nloptr_args = list()
 )
 }
 \arguments{
 \item{graph}{A directed igraph graph with unique vertex names and
 numeric vertex attribute \code{gen}, as returned by \code{\link[=make_graph]{make_graph()}}.
-Individuals have integer generations, couples have half-integer
-generations, and each edge advances by exactly half a generation.}
+Individuals have integer generations. Each couple has generation
+equal to its parents' generation plus a common height between
+0 and 1, as set by \code{couple_height} in \code{\link[=make_graph]{make_graph()}}.}
 
 \item{layout}{Optional initial ggraph layout of the same graph.
 Only its horizontal order is used to guide the first candidate;
 both coordinates are replaced. Defaults to a tree layout.}
 
 \item{node_spacing}{Positive minimum horizontal distance between
-vertices in the same generation layer, in layout units.}
+vertices in the same logical generation layer, in layout units.
+Individuals and couple nodes occupy separate logical layers,
+even if their plotted heights coincide.}
 
 \item{spouse_spacing}{Fixed horizontal distance between the two
 parents of a couple, in layout units. Must be at least
@@ -36,6 +41,17 @@ Repeated orders are skipped. More attempts may find shorter layouts.}
 \item{seed}{Integer random seed for reproducibility, or \code{NULL} to
 use the current random number state. When a seed is supplied,
 the caller's random number state is restored on exit.}
+
+\item{create_layout_args}{Named list of options for
+\code{ggraph::create_layout()}, such as \code{list(layout = "sugiyama")}.
+Used to build the initial layout when \code{layout} is not supplied.
+A tree layout is used by default (manual layout for edgeless graphs).}
+
+\item{nloptr_args}{Named list of options for \code{nloptr::nloptr()}.
+Supply solver options under \code{opts}, for example
+\code{list(opts = list(maxeval = 2000L))}. The provided solver options
+are merged with the default SLSQP settings. Objective, constraints,
+initial coordinates and bounds are controlled internally.}
 }
 \value{
 A ggraph layout containing optimized \code{x} and \code{y}
@@ -57,7 +73,15 @@ Spouses are adjacent and exactly \code{spouse_spacing} apart, their
 couple vertex is centered between them, all vertices in the same
 layer are separated by at least \code{node_spacing}, and straight edges
 do not cross except at a shared endpoint. The function errors if
-there is no ordering satisfying the constraints.
+there is no ordering satisfying the constraints. The actual couple
+height is used in the Euclidean edge-length objective. Height 0
+produces horizontal spouse edges. At height 1, child edges are
+horizontal: couples with more than two children cannot be drawn
+without overlapping straight edges and are rejected. For one or two
+children, the optimizer also enforces adjacency of the couple and
+its children on the shared plotted row, with at least half
+\code{node_spacing} between individual and couple vertices. Use a height
+below 1 if the horizontal-edge constraints are infeasible.
 
 Each couple must have exactly two distinct incoming parents. An
 individual may be a parent in at most one couple in the graph.
@@ -73,7 +97,7 @@ The spacing constraints are enforced to numerical tolerance.
 family <- data.frame(id = c("C", "D"),
                      mother = c("A", "A"),
                      father = c("B", "B"))
-graph <- make_graph(family)$graph
+graph <- make_graph(family, use_genderize = FALSE)$graph
 layout <- optimize_pedigree_layout(graph, n_orders = 5)
 layout[, c("name", "x", "y")]
 attr(layout, "edge_length")

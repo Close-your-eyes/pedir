@@ -8,7 +8,8 @@ random_pedigree_df(
   n_generations = 4L,
   n_individuals = 30L,
   seed = NULL,
-  randomNames_args = list(which.names = "first")
+  randomNames_args = list(which.names = "first"),
+  pick_randomNames_args = list()
 )
 }
 \arguments{
@@ -28,6 +29,13 @@ reproducible results without changing the caller's random state.}
 Defaults to first names; use \code{list(which.names = "both", name.order = "first.last", name.sep = " ")} for full names.
 The generator sets \code{gender} internally, so do not supply
 \code{gender} or \code{n} in this list.}
+
+\item{pick_randomNames_args}{Named list of additional options passed to
+\code{igsc::pick_randomNames()}, such as \code{list(min_name_nchar = 4, letters_only = TRUE)}. Its nested \code{randomNames_args} option, when
+supplied, takes precedence over the direct \code{randomNames_args}.
+Requested names to avoid are combined with names already assigned;
+underscores are always excluded and the sample size is controlled
+internally.}
 }
 \value{
 A tibble with exactly \code{n_individuals} rows and three character
@@ -66,7 +74,7 @@ if (requireNamespace("igsc", quietly = TRUE) &&
     n_individuals = 20,
     seed = 42
   )
-  pedigree <- pedigree_from_df(family, n_orders = 5)
+  pedigree <- pedigree_from_df(family, n_orders = 5, use_genderize = FALSE)
   pedigree$plot
 }
 }

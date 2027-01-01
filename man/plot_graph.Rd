@@ -9,7 +9,12 @@ plot_graph(
   label_size = 3,
   label_colour = "red",
   label_nudge_y = -0.05,
-  repel = TRUE
+  repel = TRUE,
+  geom_edge_link_args = list(),
+  geom_node_point_args = list(),
+  geom_node_text_args = list(),
+  label_geom = c("text", "label"),
+  geom_node_label_args = list()
 )
 }
 \arguments{
@@ -25,6 +30,27 @@ otherwise individuals use size 0.5 and couples use size 0.}
 \item{label_nudge_y}{Vertical label offset in layout units.}
 
 \item{repel}{Logical. Repel labels from one another.}
+
+\item{geom_edge_link_args}{Named list of options passed to
+\code{ggraph::geom_edge_link()}, for example \code{list(edge_width = 0.5)}.}
+
+\item{geom_node_point_args}{Named list of options passed to
+\code{ggraph::geom_node_point()}, overriding its default size mapping,
+legend and stroke settings.}
+
+\item{geom_node_text_args}{Named list of options passed to
+\code{ggraph::geom_node_text()}. These options take precedence over the
+direct label arguments and the default individual-only label data.
+Used when \code{label_geom = "text"}.}
+
+\item{label_geom}{Character string selecting the individual label geom:
+\code{"text"} (the default) uses \code{ggraph::geom_node_text()};
+\code{"label"} uses \code{ggraph::geom_node_label()} for boxed labels.}
+
+\item{geom_node_label_args}{Named list of options passed to
+\code{ggraph::geom_node_label()} when \code{label_geom = "label"}, for example
+\code{list(fill = "white", colour = "black")}. These options take
+precedence over the direct label arguments and default label data.}
 }
 \value{
 A ggraph/ggplot object, which can be further customized with
@@ -41,7 +67,9 @@ spacing, not text-label spacing; label repulsion may move labels.
 }
 \examples{
 family <- data.frame(id = "C", mother = "A", father = "B")
-graph <- make_graph(family)$graph
+graph <- make_graph(family, use_genderize = FALSE)$graph
 layout <- optimize_pedigree_layout(graph, n_orders = 5)
 plot_graph(layout, label_colour = "black")
+plot_graph(layout, label_geom = "label",
+           geom_node_label_args = list(fill = "white"))
 }

@@ -6,12 +6,9 @@
 \usage{
 pedigree_from_df(
   df,
-  edge_size_couple = 0,
-  edge_size_ind = 0.5,
-  node_spacing = 1,
-  spouse_spacing = node_spacing,
-  n_orders = 500L,
-  seed = 1L,
+  make_graph_args = list(),
+  optimize_pedigree_layout_args = list(),
+  plot_graph_args = list(),
   ...
 )
 }
@@ -21,28 +18,21 @@ pedigree_from_df(
 unique, character-coercible identifiers. Optional column \code{sex}
 provides sex metadata. Additional columns are ignored.}
 
-\item{edge_size_couple}{Nonnegative numeric point size for couple
-vertices (named for compatibility with the earlier interface).
-Defaults to 0, making couple vertices invisible in the plot.}
+\item{make_graph_args}{Named list of options passed to \code{\link[=make_graph]{make_graph()}},
+for example \code{list(couple_height = 0, edge_size_ind = 2)}.}
 
-\item{edge_size_ind}{Nonnegative numeric point size for individuals.}
+\item{optimize_pedigree_layout_args}{Named list of options passed to
+\code{\link[=optimize_pedigree_layout]{optimize_pedigree_layout()}}, for example
+\code{list(node_spacing = 1.5, n_orders = 100)}. The wrapper retains
+its default of 500 order attempts unless overridden.}
 
-\item{node_spacing}{Positive minimum horizontal distance between
-vertices in the same generation layer, in layout units.}
+\item{plot_graph_args}{Named list of options passed to \code{\link[=plot_graph]{plot_graph()}},
+for example \code{list(label_colour = "black")}.}
 
-\item{spouse_spacing}{Fixed horizontal distance between the two
-parents of a couple, in layout units. Must be at least
-\code{node_spacing}. Defaults to \code{node_spacing}.}
-
-\item{n_orders}{Positive integer number of candidate order attempts.
-Repeated orders are skipped. More attempts may find shorter layouts.}
-
-\item{seed}{Integer random seed for reproducibility, or \code{NULL} to
-use the current random number state. When a seed is supplied,
-the caller's random number state is restored on exit.}
-
-\item{...}{Additional arguments passed to \code{\link[=plot_graph]{plot_graph()}}, such as
-\code{label_size}, \code{label_colour} and \code{repel}.}
+\item{...}{Additional named arguments for backward compatibility.
+Names are routed to the corresponding sub-function. Prefer the
+explicit argument lists; list values take precedence over matching
+legacy named arguments.}
 }
 \value{
 A named list with four elements:
@@ -57,13 +47,24 @@ A named list with four elements:
 Build a pedigree graph from parent-child records, compute a
 generation-aligned layout and create a ggraph plot in one step.
 }
+\details{
+The data frame, graph and layout are supplied to the respective
+sub-functions internally and cannot be replaced in the argument lists.
+Nested lists are passed through to the sub-functions, allowing their
+own options to be configured without expanding this function's signature.
+}
 \examples{
 family <- data.frame(
   id = c("C", "D", "E"),
   mother = c("A", "A", "C"),
   father = c("B", "B", "F")
 )
-pedigree <- pedigree_from_df(family, n_orders = 5)
+pedigree <- pedigree_from_df(
+  family,
+  make_graph_args = list(couple_height = 0.25, use_genderize = FALSE),
+  optimize_pedigree_layout_args = list(n_orders = 5),
+  plot_graph_args = list(label_colour = "black")
+)
 pedigree$layout
 pedigree$plot
 }

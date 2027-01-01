@@ -4,7 +4,17 @@
 \alias{make_graph}
 \title{Build a pedigree graph from parent-child records}
 \usage{
-make_graph(df, edge_size_couple = 0, edge_size_ind = 0.5)
+make_graph(
+  df,
+  edge_size_couple = 0,
+  edge_size_ind = 0.5,
+  couple_height = 0.1,
+  assign_generations_args = list(),
+  infer_from_names = TRUE,
+  gender_args = list(),
+  use_genderize = TRUE,
+  genderizeAPI_args = list()
+)
 }
 \arguments{
 \item{df}{A nonempty data frame with columns \code{id}, \code{mother}, and
@@ -17,13 +27,45 @@ vertices (named for compatibility with the earlier interface).
 Defaults to 0, making couple vertices invisible in the plot.}
 
 \item{edge_size_ind}{Nonnegative numeric point size for individuals.}
+
+\item{couple_height}{Numeric value between 0 and 1 inclusive.
+A couple's vertical position relative to its parents' generation:
+0 is the parents' height, 0.5 is halfway to the children, and 1 is
+the children's height. Defaults to 0.1.}
+
+\item{assign_generations_args}{Named list of options passed to
+\code{\link[=assign_generations]{assign_generations()}}. Defaults to intermediate generations with
+couple nodes included. Supplied options override these defaults,
+including the direct \code{couple_height} argument. \code{edges} is supplied
+internally and \code{include_couples} must be \code{TRUE}.}
+
+\item{infer_from_names}{Logical. If \code{TRUE} (the default), use
+name-based estimators on the first names of individuals whose sex
+is not available from the input or an unambiguous parent role.
+If \code{FALSE}, leave these sex values missing.}
+
+\item{gender_args}{Named list of options passed to \code{gender::gender()},
+such as \code{list(method = "ssa", years = c(1932, 2012))}.
+The names to classify are supplied internally.}
+
+\item{use_genderize}{Logical. If \code{TRUE} (the default), use
+\code{genderizeR::genderizeAPI()} for individuals still unresolved after
+\code{gender::gender()}. Requires internet access and sends unresolved first
+names (not full individual identifiers) to genderize.io. Set to
+\code{FALSE} to disable the API fallback. Ignored if
+\code{infer_from_names = FALSE}.}
+
+\item{genderizeAPI_args}{Named list of options passed to
+\code{genderizeR::genderizeAPI()}, for example \code{list(country = "DE")}
+or \code{list(apikey = Sys.getenv("GENDERIZE_API_KEY"))}. The \code{x}
+argument containing the lookup names is supplied internally.}
 }
 \value{
 A named list containing \code{data} (a tibble with columns \code{from}
 and \code{to}), \code{graph} (a directed igraph graph), and \code{generations}
 (a tibble of all vertex names and generations, including founders).
 The graph has vertex attributes \code{name}, \code{gen}, \code{size}, \code{sex},
-and \code{is_couple}.
+\code{sex_source}, and \code{is_couple}.
 }
 \description{
 Represent each individual as a vertex and each pair of parents as an
@@ -40,10 +82,33 @@ Each child may have only one distinct recorded parent pair.
 
 The optional \code{sex} column accepts 1, M, male (male), 2, F, female
 (female), or missing/0/U/unknown/not specified (unknown), ignoring case.
-Explicit metadata takes precedence over parent roles. For individuals
-without explicit metadata, an unambiguous mother or father role
-supplies female or male, respectively; other individuals and couple
-vertices have missing sex. No name-based sex inference is performed.
+Explicit metadata takes precedence over parent roles and name-based
+estimates. For individuals without explicit metadata, an unambiguous
+mother or father role supplies female or male, respectively. If
+\code{infer_from_names = TRUE}, the first names of remaining individuals
+are passed to \code{gender::gender()}, using its default local SSA data
+unless a different method is specified in \code{gender_args}.
+The complete first name is looked up first. If unrecognized, a
+hyphenated first name is split into its components; non-letter
+characters are removed from the fallback lookup keys, retaining
+Unicode letters. A fallback estimate is used only when at least
+one component is recognized and the recognized components agree.
+The original individual identifier is never changed.
+
+If enabled, the API fallback uses the same complete-name and component
+lookup strategy. Unique unresolved first names are queried in batches
+of at most ten, without a probability cutoff. If the optional genderizeR
+package is unavailable or a request fails, a warning is issued and any
+still unresolved values stay missing. API use may require an API key
+and is subject to the service's quotas.
+
+Name-based classifications are estimates, not verified sex data. Names
+with no usable prediction after both steps remain missing. The optional
+gender and genderdata packages are required for the default local
+estimator; the API fallback can still run when they are unavailable.
+Couple vertices always have missing sex. The \code{sex_source} attribute
+records \code{"explicit"}, \code{"parent_role"}, \code{"gender_name"}
+(\code{gender::gender()}), or \code{"genderize_api"} (API fallback).
 }
 \examples{
 family <- data.frame(
