@@ -62,6 +62,13 @@
 #' is the shortest among those tested, not a certified global optimum.
 #' The spacing constraints are enforced to numerical tolerance.
 #'
+#' `optimize_pedigree_layout_v2()` accepts the same arguments and uses
+#' the same order preferences and solver settings. It processes ordering
+#' constraints in batches and computes vertex ranks directly. With default
+#' solver options, orders that differ only by swapping spouses who are
+#' both founders share a coordinate fit. Each distinct order still counts
+#' toward `orders_tested`.
+#'
 #' @return A ggraph layout containing optimized `x` and `y`
 #'   coordinates. Its attributes are `edge_length` (total Euclidean
 #'   edge length), `orders_tested` (number of distinct candidate
@@ -78,6 +85,8 @@
 #' layout <- optimize_pedigree_layout(graph, n_orders = 5)
 #' layout[, c("name", "x", "y")]
 #' attr(layout, "edge_length")
+#' layout_v2 <- optimize_pedigree_layout_v2(graph, n_orders = 5)
+#' attr(layout_v2, "edge_length")
 optimize_pedigree_layout <- function(graph,
                                      layout = NULL,
                                      node_spacing = 1,
@@ -86,6 +95,27 @@ optimize_pedigree_layout <- function(graph,
                                      seed = 1L,
                                      create_layout_args = list(),
                                      nloptr_args = list()) {
+    optimize_layout_impl(graph, layout, node_spacing, spouse_spacing, n_orders,
+                         seed, create_layout_args, nloptr_args, fast = FALSE)
+}
+
+#' @rdname optimize_pedigree_layout
+#' @export
+optimize_pedigree_layout_v2 <- function(graph,
+                                        layout = NULL,
+                                        node_spacing = 1,
+                                        spouse_spacing = node_spacing,
+                                        n_orders = 250L,
+                                        seed = 1L,
+                                        create_layout_args = list(),
+                                        nloptr_args = list()) {
+    optimize_layout_impl(graph, layout, node_spacing, spouse_spacing, n_orders,
+                         seed, create_layout_args, nloptr_args, fast = TRUE)
+}
+
+optimize_layout_impl <- function(graph, layout, node_spacing, spouse_spacing,
+                                 n_orders, seed, create_layout_args, nloptr_args,
+                                 fast) {
     if (!igraph::is_igraph(graph) || !igraph::is_directed(graph)) {
         stop("graph must be a directed igraph graph.", call. = FALSE)
     }
@@ -105,6 +135,7 @@ optimize_pedigree_layout <- function(graph,
         opts <- validate_subfunction_args(nloptr_args$opts, "nloptr_args$opts")
         solver_opts <- overlay_subfunction_args(solver_opts, opts)
     }
+    reuse <- fast && !length(nloptr_args)
     nloptr_args$opts <- solver_opts
 
     n <- igraph::vcount(graph)
@@ -262,6 +293,12 @@ optimize_pedigree_layout <- function(graph,
     find <- function(i) {
         s <- 1L
         while (parent[i] != i) {
+            # Halve paths without changing roots or their orientations.
+            up <- parent[i]
+            if (fast && parent[up] != up) {
+                parity[i] <<- parity[i] * parity[up]
+                parent[i] <<- parent[up]
+            }
             s <- s * parity[i]
             i <- parent[i]
         }
@@ -312,6 +349,313 @@ optimize_pedigree_layout <- function(graph,
     roots <- sort(unique(map[1, ]))
     lit <- match(map[1, ], roots) * map[2, ]
     nvar <- length(roots)
+    make_orders <- if (fast) layout_order_v2 else layout_order_v1
+    orders <- make_orders(layers, id, pairs, lit, layout$x[idx])
+
+    # Stage 2: for a feasible ordering, optimize real Euclidean edge lengths.
+    # Represent a couple and its two parents using one shared x variable.
+    block <- seq_len(n)
+    for (i in seq_along(couples)) block[parents[[i]]] <- couples[i]
+    block <- match(block, unique(block))
+    nb <- max(block)
+    from <- block[e[, 1L]]
+    to <- block[e[, 2L]]
+    active <- from != to
+    incidence <- matrix(0, nrow(e), nb)
+    incidence[cbind(which(active), from[active])] <- -1
+    incidence[cbind(which(active), to[active])] <- 1
+    # Block 1 is fixed at zero to remove translation symmetry.
+    D <- incidence[, -1L, drop = FALSE]
+    dy <- gen[e[, 2]] - gen[e[, 1]]
+    dy2 <- dy^2
+    horizontal <- which(dy == 0)
+    # A row's last vertex has no right neighbor on that layer.
+    within_layer <- setdiff(seq_len(n), cumsum(lengths(layers)))
+    constraint_tol <- min(1e-7, node_spacing * 1e-5)
+
+    # At height 1, merge the couple and child orders on the shared
+    # physical row. Each horizontal child edge must connect neighbors.
+    # Extra constraints ensure these merged vertices never coincide.
+    merge_shared_layers <- function(ord) {
+        extra <- matrix(integer(), 0L, 2L)
+        if (h != 1) return(extra)
+        for (v in ord) {
+            if (!all(is_couple[v])) next
+            target <- ord[[as.character(layer[v[1]] + 1)]]
+            if (!length(target)) next
+            families <- children[match(v, couples)]
+            slots <- rep(NA_integer_, length(v))
+            for (i in seq_along(v)) {
+                ch <- families[[i]]
+                if (!length(ch)) next
+                ranks <- sort(match(ch, target))
+                if (length(ch) == 2L) {
+                    slots[i] <- ranks[1]
+                } else {
+                    # Put the couple beside its child, preferably outside
+                    # that child's own spouse pair.
+                    r <- ranks[1]
+                    partner <- which(block[target] == block[ch] &
+                                     target != ch)
+                    slots[i] <- if (length(partner) && partner < r) r else r - 1L
+                }
+            }
+            # Place childless couples between neighboring family groups,
+            # preserving their logical left-to-right order.
+            for (i in which(is.na(slots))) {
+                before <- which(seq_along(v) < i & lengths(families) > 0L)
+                after <- which(seq_along(v) > i & lengths(families) > 0L)
+                slots[i] <- if (length(before)) {
+                    max(match(families[[max(before)]], target))
+                } else if (length(after)) {
+                    min(match(families[[min(after)]], target)) - 1L
+                } else 0L
+            }
+            if (any(diff(slots) < 0L)) return(NULL)
+            merged <- unlist(lapply(0:length(target), function(i) {
+                c(v[slots == i], if (i < length(target)) target[i + 1L])
+            }), use.names = FALSE)
+            for (i in seq_along(v)) {
+                if (length(families[[i]]) &&
+                    any(abs(match(families[[i]], merged) - match(v[i], merged)) != 1L)) {
+                    return(NULL)
+                }
+            }
+            a <- cbind(utils::head(merged, -1L), utils::tail(merged, -1L))
+            a <- a[layer[a[, 1]] != layer[a[, 2]], , drop = FALSE]
+            extra <- rbind(extra, a)
+        }
+        extra
+    }
+
+    # Swapping two founders within a spouse pair changes only the signs
+    # of their offsets. Their edges have constant length and the ordered
+    # blocks, constraints and initial centers stay identical. Reuse just
+    # the fitted centers, and rescore the actual vertices in edge order.
+    # Honor custom (possibly stochastic or time-limited) solver options.
+    if (reuse) {
+        founder <- !seq_len(n) %in% e[, 2L]
+        flip <- founder[pairs[1L, ]] & founder[pairs[2L, ]] &
+            block[pairs[1L, ]] == block[pairs[2L, ]]
+        reuse <- any(flip)
+        keep <- setdiff(seq_len(nvar), abs(lit[flip]))
+        fitted <- list()
+    }
+    score <- function(x, status) {
+        cost <- sum(sqrt((x[e[, 2]] - x[e[, 1]])^2 + dy2))
+        list(x = x - mean(range(x)), cost = cost, status = status)
+    }
+    fit <- function(ord, assignment) {
+        vertices <- unlist(ord, use.names = FALSE)
+        adjacent <- cbind(vertices[within_layer], vertices[within_layer + 1L])
+        # Every spouse pair is adjacent and shares one block.
+        spouse <- block[adjacent[, 1L]] == block[adjacent[, 2L]]
+        offset <- numeric(n)
+        offset[adjacent[spouse, 1L]] <- -spouse_spacing / 2
+        offset[adjacent[spouse, 2L]] <- spouse_spacing / 2
+        if (reuse) {
+            key <- paste(c("fit", assignment[keep]), collapse = ",")
+            cached <- fitted[[key]]
+            if (!is.null(cached)) {
+                return(score(cached$centers[block] + offset, cached$status))
+            }
+        }
+        extra <- merge_shared_layers(ord)
+        if (is.null(extra)) return(NULL)
+        gaps <- c(rep(node_spacing, nrow(adjacent)),
+                  rep(node_spacing / 2, nrow(extra)))
+        adjacent <- rbind(adjacent, extra)
+        distinct <- block[adjacent[, 1]] != block[adjacent[, 2]]
+        adjacent <- adjacent[distinct, , drop = FALSE]
+        gap <- gaps[distinct]
+        # An explicitly feasible starting point for the convex subproblem.
+        start <- numeric(nb)
+        for (v in ord) {
+            if (is_couple[v[1L]]) next
+            ids <- block[v]
+            gaps <- rep(node_spacing, length(v) - 1L)
+            gaps[ids[-1L] == ids[-length(ids)]] <- spouse_spacing
+            x <- c(0, cumsum(gaps))
+            start[ids] <- x - mean(x) - offset[v]
+        }
+        start <- start - start[1]
+        left_block <- block[adjacent[, 1L]]
+        right_block <- block[adjacent[, 2L]]
+        A <- matrix(0, nrow(adjacent), nb)
+        A[cbind(seq_len(nrow(A)), left_block)] <- 1
+        A[cbind(seq_len(nrow(A)), right_block)] <- -1
+        b <- gap + offset[adjacent[, 1]] - offset[adjacent[, 2]]
+        if (h == 1) {
+            # Additional shared-row inequalities link different generation
+            # blocks. Find a feasible start by relaxing difference constraints.
+            start <- numeric(nb)
+            for (iter in seq_len(nb)) {
+                changed <- FALSE
+                for (i in seq_len(nrow(adjacent))) {
+                    left <- left_block[i]
+                    right <- right_block[i]
+                    bound <- start[left] + b[i]
+                    if (bound > start[right] + constraint_tol / 10) {
+                        start[right] <- bound
+                        changed <- TRUE
+                    }
+                }
+                if (!changed) break
+            }
+            if (any(drop(A %*% start) + b > constraint_tol)) return(NULL)
+            start <- start - start[1]
+        }
+        off <- offset[e[, 2]] - offset[e[, 1]]
+        A <- A[, -1L, drop = FALSE]
+        # Horizontal edges have a fixed direction in each feasible order.
+        # Their exact lengths are linear there, avoiding division by zero
+        # and a nonsmooth absolute-value gradient at infeasible iterates.
+        if (length(horizontal)) {
+            direction <- sign(start[to[horizontal]] - start[from[horizontal]] +
+                              off[horizontal])
+            if (any(direction == 0)) return(NULL)
+        }
+        objective <- function(p) {
+            if (fast) {
+                center <- c(0, p)
+                dx <- center[to] - center[from] + off
+            } else {
+                dx <- drop(D %*% p) + off
+            }
+            len <- sqrt(dx^2 + dy2)
+            if (length(horizontal)) {
+                slope <- numeric(length(dx))
+                slope[-horizontal] <- dx[-horizontal] / len[-horizontal]
+                len[horizontal] <- direction * dx[horizontal]
+                slope[horizontal] <- direction
+            } else {
+                slope <- dx / len
+            }
+            list(objective = sum(len),
+                 gradient = drop(crossprod(D, slope)))
+        }
+        constraints <- function(p) {
+            if (fast) {
+                center <- c(0, p)
+                g <- center[left_block] - center[right_block]
+            } else {
+                g <- drop(A %*% p)
+            }
+            list(constraints = g + b, jacobian = A)
+        }
+
+        p <- start[-1L]
+        if (any(constraints(p)$constraints > constraint_tol)) return(NULL)
+        initial <- objective(p)$objective
+        status <- 1L
+        if (length(p)) {
+            args <- list(x0 = p, eval_f = objective)
+            if (nrow(A)) args$eval_g_ineq <- constraints
+            opt <- tryCatch(do.call(nloptr::nloptr, c(args, nloptr_args)),
+                            error = function(e) NULL)
+            if (!is.null(opt) && all(is.finite(opt$solution)) &&
+                all(constraints(opt$solution)$constraints <= constraint_tol) &&
+                objective(opt$solution)$objective <= initial + 1e-8) {
+                p <- opt$solution
+                status <- opt$status
+            } else {
+                status <- NA_integer_
+            }
+        }
+        centers <- c(0, p)
+        x <- centers[block] + offset
+        if (any(x[adjacent[, 2]] - x[adjacent[, 1]] < gap - constraint_tol)) {
+            return(NULL)
+        }
+        if (reuse && status %in% 1:4) {
+            fitted[[key]] <<- list(centers = centers, status = status)
+        }
+        score(x, status)
+    }
+
+    # Explore several crossing-free orders, retaining the shortest layout.
+    preference <- orders$preference
+    seen <- character()
+    best <- NULL
+    best_assignment <- NULL
+    # With a local seed there are no observable draws left once every
+    # possible assignment has been tested. seed = NULL must consume them.
+    limit <- if (fast && !is.null(seed)) 2^nvar else Inf
+    for (i in seq_len(n_orders)) {
+        if (length(seen) == limit) break
+        if (i > 1L) {
+            preference <- if (i %% 2L == 0L || is.null(best_assignment)) {
+                sample(c(-1L, 1L), nvar, replace = TRUE)
+            } else {
+                p <- best_assignment
+                j <- sample.int(nvar, max(1L, ceiling(nvar * 0.15)))
+                p[j] <- -p[j]
+                p
+            }
+        }
+        a <- orders$solve(preference)
+        if (is.null(a)) stop("No crossing-free ordering satisfies the constraints.")
+        key <- paste(a, collapse = ",")
+        if (key %in% seen) next
+        seen <- c(seen, key)
+        candidate <- fit(orders$decode(a), a)
+        if (is.null(candidate)) next
+        if (is.null(best) || candidate$cost < best$cost) {
+            best <- candidate
+            best_assignment <- a
+        }
+    }
+    if (is.null(best)) {
+        if (h == 1) {
+            stop("No feasible nonoverlapping layout found at couple_height = 1; try a height below 1 or increase n_orders.",
+                 call. = FALSE)
+        }
+        stop("No feasible coordinates found for the ordering constraints.",
+             call. = FALSE)
+    }
+    # Validate the actual coordinates, not only the ordering model.
+    x <- best$x
+    gaps_ok <- all(vapply(layers, function(v) {
+        all(diff(sort(x[v])) >= node_spacing - constraint_tol)
+    }, logical(1)))
+    spouses_ok <- all(vapply(seq_along(couples), function(i) {
+        p <- x[parents[[i]]]
+        abs(diff(range(p)) - spouse_spacing) <= constraint_tol &&
+            abs(x[couples[i]] - mean(p)) <= constraint_tol
+    }, logical(1)))
+    crossings <- 0L
+    for (group in split(seq_len(nrow(e)), layer[e[, 1]])) {
+        if (length(group) < 2L) next
+        for (i in seq_len(length(group) - 1L)) {
+            for (j in (i + 1L):length(group)) {
+                a <- e[group[i], ]
+                b <- e[group[j], ]
+                if (a[1] != b[1] && a[2] != b[2] &&
+                    (x[a[1]] - x[b[1]]) * (x[a[2]] - x[b[2]]) < 0) {
+                    crossings <- crossings + 1L
+                }
+            }
+        }
+    }
+    if (!gaps_ok || !spouses_ok || crossings > 0L) {
+        stop("The optimizer did not produce coordinates satisfying the constraints.",
+             call. = FALSE)
+    }
+    if (is.na(best$status) || best$status < 0L || best$status >= 5L) {
+        warning("The chosen feasible layout was not certified converged by nloptr.",
+                call. = FALSE)
+    }
+    layout$x[idx] <- x
+    layout$y[idx] <- -gen
+    attr(layout, "edge_length") <- best$cost
+    attr(layout, "orders_tested") <- length(seen)
+    attr(layout, "solver_status") <- best$status
+    layout
+}
+
+# Original list-based ordering search, kept for optimize_pedigree_layout().
+layout_order_v1 <- function(layers, id, pairs, lit, x) {
+    nvar <- max(abs(lit))
     L <- function(a, b) sign(id[a, b]) * lit[abs(id[a, b])]
 
     # Exclude directed 3-cycles: the pairwise orders must be transitive.
@@ -373,259 +717,10 @@ optimize_pedigree_layout <- function(graph,
         })
     }
 
-    # Stage 2: for a feasible ordering, optimize real Euclidean edge lengths.
-    # Represent a couple and its two parents using one shared x variable.
-    block <- seq_len(n)
-    for (i in seq_along(couples)) block[parents[[i]]] <- couples[i]
-    block <- match(block, unique(block))
-    nb <- max(block)
-    incidence <- matrix(0, nrow(e), nb)
-    for (i in seq_len(nrow(e))) {
-        incidence[i, block[e[i, 2]]] <- incidence[i, block[e[i, 2]]] + 1
-        incidence[i, block[e[i, 1]]] <- incidence[i, block[e[i, 1]]] - 1
-    }
-    dy <- gen[e[, 2]] - gen[e[, 1]]
-    constraint_tol <- min(1e-7, node_spacing * 1e-5)
-
-    # At height 1, merge the couple and child orders on the shared
-    # physical row. Each horizontal child edge must connect neighbors.
-    # Extra constraints ensure these merged vertices never coincide.
-    merge_shared_layers <- function(ord) {
-        extra <- matrix(integer(), 0L, 2L)
-        if (h != 1) return(extra)
-        for (v in ord) {
-            if (!all(is_couple[v])) next
-            target <- ord[[as.character(layer[v[1]] + 1)]]
-            if (!length(target)) next
-            families <- children[match(v, couples)]
-            slots <- rep(NA_integer_, length(v))
-            for (i in seq_along(v)) {
-                ch <- families[[i]]
-                if (!length(ch)) next
-                ranks <- sort(match(ch, target))
-                if (length(ch) == 2L) {
-                    slots[i] <- ranks[1]
-                } else {
-                    # Put the couple beside its child, preferably outside
-                    # that child's own spouse pair.
-                    r <- ranks[1]
-                    partner <- which(block[target] == block[ch] &
-                                     target != ch)
-                    slots[i] <- if (length(partner) && partner < r) r else r - 1L
-                }
-            }
-            # Place childless couples between neighboring family groups,
-            # preserving their logical left-to-right order.
-            for (i in which(is.na(slots))) {
-                before <- which(seq_along(v) < i & lengths(families) > 0L)
-                after <- which(seq_along(v) > i & lengths(families) > 0L)
-                slots[i] <- if (length(before)) {
-                    max(match(families[[max(before)]], target))
-                } else if (length(after)) {
-                    min(match(families[[min(after)]], target)) - 1L
-                } else 0L
-            }
-            if (any(diff(slots) < 0L)) return(NULL)
-            merged <- unlist(lapply(0:length(target), function(i) {
-                c(v[slots == i], if (i < length(target)) target[i + 1L])
-            }), use.names = FALSE)
-            for (i in seq_along(v)) {
-                if (length(families[[i]]) &&
-                    any(abs(match(families[[i]], merged) - match(v[i], merged)) != 1L)) {
-                    return(NULL)
-                }
-            }
-            a <- cbind(utils::head(merged, -1L), utils::tail(merged, -1L))
-            a <- a[layer[a[, 1]] != layer[a[, 2]], , drop = FALSE]
-            extra <- rbind(extra, a)
-        }
-        extra
-    }
-
-    fit <- function(ord) {
-        offset <- numeric(n)
-        rank <- integer(n)
-        for (v in ord) rank[v] <- seq_along(v)
-        for (v in parents) {
-            v <- v[order(rank[v])]
-            offset[v] <- c(-0.5, 0.5) * spouse_spacing
-        }
-        adjacent <- do.call(rbind, lapply(ord, function(v) {
-            if (length(v) < 2L) return(matrix(integer(), 0L, 2L))
-            cbind(utils::head(v, -1L), utils::tail(v, -1L))
-        }))
-        extra <- merge_shared_layers(ord)
-        if (is.null(extra)) return(NULL)
-        gaps <- c(rep(node_spacing, nrow(adjacent)),
-                  rep(node_spacing / 2, nrow(extra)))
-        adjacent <- rbind(adjacent, extra)
-        distinct <- block[adjacent[, 1]] != block[adjacent[, 2]]
-        adjacent <- adjacent[distinct, , drop = FALSE]
-        gap <- gaps[distinct]
-        # An explicitly feasible starting point for the convex subproblem.
-        start <- numeric(nb)
-        for (v in ord) {
-            if (all(is_couple[v])) next
-            gaps <- if (length(v) > 1L) {
-                ifelse(block[utils::head(v, -1L)] == block[utils::tail(v, -1L)],
-                       spouse_spacing, node_spacing)
-            } else numeric()
-            x <- c(0, cumsum(gaps))
-            start[block[v]] <- x - mean(x) - offset[v]
-        }
-        start <- start - start[1]
-        A <- matrix(0, nrow(adjacent), nb)
-        for (i in seq_len(nrow(adjacent))) {
-            A[i, block[adjacent[i, 1]]] <- 1
-            A[i, block[adjacent[i, 2]]] <- -1
-        }
-        b <- gap + offset[adjacent[, 1]] - offset[adjacent[, 2]]
-        if (h == 1) {
-            # Additional shared-row inequalities link different generation
-            # blocks. Find a feasible start by relaxing difference constraints.
-            start <- numeric(nb)
-            for (iter in seq_len(nb)) {
-                changed <- FALSE
-                for (i in seq_len(nrow(adjacent))) {
-                    left <- block[adjacent[i, 1]]
-                    right <- block[adjacent[i, 2]]
-                    bound <- start[left] + b[i]
-                    if (bound > start[right] + constraint_tol / 10) {
-                        start[right] <- bound
-                        changed <- TRUE
-                    }
-                }
-                if (!changed) break
-            }
-            if (any(drop(A %*% start) + b > constraint_tol)) return(NULL)
-            start <- start - start[1]
-        }
-        off <- offset[e[, 2]] - offset[e[, 1]]
-        # Fix block 1 at x = 0 to remove translation symmetry.
-        D <- incidence[, -1L, drop = FALSE]
-        A <- A[, -1L, drop = FALSE]
-        # Horizontal edges have a fixed direction in each feasible order.
-        # Their exact lengths are linear there, avoiding division by zero
-        # and a nonsmooth absolute-value gradient at infeasible iterates.
-        horizontal <- dy == 0
-        direction <- sign(drop(D %*% start[-1L]) + off)
-        if (any(direction[horizontal] == 0)) return(NULL)
-        objective <- function(p) {
-            dx <- drop(D %*% p) + off
-            len <- sqrt(dx^2 + dy^2)
-            slope <- numeric(length(dx))
-            slope[!horizontal] <- dx[!horizontal] / len[!horizontal]
-            len[horizontal] <- direction[horizontal] * dx[horizontal]
-            slope[horizontal] <- direction[horizontal]
-            list(objective = sum(len),
-                 gradient = drop(crossprod(D, slope)))
-        }
-        constraints <- function(p) {
-            list(constraints = drop(A %*% p) + b, jacobian = A)
-        }
-
-        p <- start[-1L]
-        if (any(constraints(p)$constraints > constraint_tol)) return(NULL)
-        initial <- objective(p)$objective
-        status <- 1L
-        if (length(p)) {
-            args <- list(x0 = p, eval_f = objective)
-            if (nrow(A)) args$eval_g_ineq <- constraints
-            opt <- tryCatch(do.call(nloptr::nloptr, c(args, nloptr_args)),
-                            error = function(e) NULL)
-            if (!is.null(opt) && all(is.finite(opt$solution)) &&
-                all(constraints(opt$solution)$constraints <= constraint_tol) &&
-                objective(opt$solution)$objective <= initial + 1e-8) {
-                p <- opt$solution
-                status <- opt$status
-            } else {
-                status <- NA_integer_
-            }
-        }
-        x <- c(0, p)[block] + offset
-        if (any(x[adjacent[, 2]] - x[adjacent[, 1]] < gap - constraint_tol)) {
-            return(NULL)
-        }
-        cost <- sum(sqrt((x[e[, 2]] - x[e[, 1]])^2 + dy^2))
-        list(x = x - mean(range(x)), cost = cost, status = status)
-    }
-
-    # Explore several crossing-free orders, retaining the shortest layout.
-    initial_sign <- ifelse(layout$x[idx][pairs[1, ]] <=
-                               layout$x[idx][pairs[2, ]], 1L, -1L)
+    initial_sign <- ifelse(x[pairs[1, ]] <= x[pairs[2, ]], 1L, -1L)
     preference <- vapply(seq_len(nvar), function(i) {
         if (sum(initial_sign[abs(lit) == i] * sign(lit[abs(lit) == i])) >= 0) 1L else -1L
     }, integer(1))
-    seen <- character()
-    best <- NULL
-    best_assignment <- NULL
-    for (i in seq_len(n_orders)) {
-        if (i > 1L) {
-            preference <- if (i %% 2L == 0L || is.null(best_assignment)) {
-                sample(c(-1L, 1L), nvar, replace = TRUE)
-            } else {
-                p <- best_assignment
-                j <- sample.int(nvar, max(1L, ceiling(nvar * 0.15)))
-                p[j] <- -p[j]
-                p
-            }
-        }
-        a <- solve(clauses, integer(nvar), preference)
-        if (is.null(a)) stop("No crossing-free ordering satisfies the constraints.")
-        key <- paste(a, collapse = ",")
-        if (key %in% seen) next
-        seen <- c(seen, key)
-        candidate <- fit(decode(a))
-        if (is.null(candidate)) next
-        if (is.null(best) || candidate$cost < best$cost) {
-            best <- candidate
-            best_assignment <- a
-        }
-    }
-    if (is.null(best)) {
-        if (h == 1) {
-            stop("No feasible nonoverlapping layout found at couple_height = 1; try a height below 1 or increase n_orders.",
-                 call. = FALSE)
-        }
-        stop("No feasible coordinates found for the ordering constraints.",
-             call. = FALSE)
-    }
-    # Validate the actual coordinates, not only the ordering model.
-    x <- best$x
-    gaps_ok <- all(vapply(layers, function(v) {
-        all(diff(sort(x[v])) >= node_spacing - constraint_tol)
-    }, logical(1)))
-    spouses_ok <- all(vapply(seq_along(couples), function(i) {
-        p <- x[parents[[i]]]
-        abs(diff(range(p)) - spouse_spacing) <= constraint_tol &&
-            abs(x[couples[i]] - mean(p)) <= constraint_tol
-    }, logical(1)))
-    crossings <- 0L
-    for (group in split(seq_len(nrow(e)), layer[e[, 1]])) {
-        if (length(group) < 2L) next
-        for (i in seq_len(length(group) - 1L)) {
-            for (j in (i + 1L):length(group)) {
-                a <- e[group[i], ]
-                b <- e[group[j], ]
-                if (a[1] != b[1] && a[2] != b[2] &&
-                    (x[a[1]] - x[b[1]]) * (x[a[2]] - x[b[2]]) < 0) {
-                    crossings <- crossings + 1L
-                }
-            }
-        }
-    }
-    if (!gaps_ok || !spouses_ok || crossings > 0L) {
-        stop("The optimizer did not produce coordinates satisfying the constraints.",
-             call. = FALSE)
-    }
-    if (is.na(best$status) || best$status < 0L || best$status >= 5L) {
-        warning("The chosen feasible layout was not certified converged by nloptr.",
-                call. = FALSE)
-    }
-    layout$x[idx] <- x
-    layout$y[idx] <- -gen
-    attr(layout, "edge_length") <- best$cost
-    attr(layout, "orders_tested") <- length(seen)
-    attr(layout, "solver_status") <- best$status
-    layout
+    list(preference = preference, decode = decode,
+         solve = function(p) solve(clauses, integer(nvar), p))
 }

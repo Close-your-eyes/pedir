@@ -2,9 +2,21 @@
 % Please edit documentation in R/optimize_pedigree_layout.R
 \name{optimize_pedigree_layout}
 \alias{optimize_pedigree_layout}
+\alias{optimize_pedigree_layout_v2}
 \title{Optimize horizontal positions in a generation-aligned pedigree}
 \usage{
 optimize_pedigree_layout(
+  graph,
+  layout = NULL,
+  node_spacing = 1,
+  spouse_spacing = node_spacing,
+  n_orders = 250L,
+  seed = 1L,
+  create_layout_args = list(),
+  nloptr_args = list()
+)
+
+optimize_pedigree_layout_v2(
   graph,
   layout = NULL,
   node_spacing = 1,
@@ -92,6 +104,13 @@ The continuous objective is convex for each fixed ordering, but
 only a sample of feasible orders is optimized. The returned layout
 is the shortest among those tested, not a certified global optimum.
 The spacing constraints are enforced to numerical tolerance.
+
+\code{optimize_pedigree_layout_v2()} accepts the same arguments and uses
+the same order preferences and solver settings. It processes ordering
+constraints in batches and computes vertex ranks directly. With default
+solver options, orders that differ only by swapping spouses who are
+both founders share a coordinate fit. Each distinct order still counts
+toward \code{orders_tested}.
 }
 \examples{
 family <- data.frame(id = c("C", "D"),
@@ -101,6 +120,8 @@ graph <- make_graph(family, use_genderize = FALSE)$graph
 layout <- optimize_pedigree_layout(graph, n_orders = 5)
 layout[, c("name", "x", "y")]
 attr(layout, "edge_length")
+layout_v2 <- optimize_pedigree_layout_v2(graph, n_orders = 5)
+attr(layout_v2, "edge_length")
 }
 \seealso{
 \code{\link[=assign_generations]{assign_generations()}}, \code{\link[=make_graph]{make_graph()}}, \code{\link[=plot_graph]{plot_graph()}}

@@ -126,8 +126,9 @@ test_that("impossible crossing-free sibling and spouse order is rejected", {
         mother = c("A", "A", "C", "C", "E", "E", "a1", "b2", "c2"),
         father = c("B", "B", "D", "D", "F", "F", "b1", "c1", "a2")
     )
-    expect_error(optimize_pedigree_layout(make_graph(use_genderize = FALSE, df)$graph, n_orders = 1),
-                 "No crossing-free")
+    graph <- make_graph(df, infer_from_names = FALSE)$graph
+    expect_error(optimize_pedigree_layout(graph, n_orders = 1), "No crossing-free")
+    expect_error(optimize_pedigree_layout_v2(graph, n_orders = 1), "No crossing-free")
 })
 
 
@@ -181,4 +182,85 @@ test_that("inconsistent couple heights are rejected", {
     gen[which(igraph::V(graph)$is_couple)[1]] <- 1.75
     graph <- igraph::set_vertex_attr(graph, "gen", value = gen)
     expect_error(optimize_pedigree_layout(graph), "common couple_height")
+})
+
+test_that("v2 preserves the public interface and the selected order", {
+    expect_identical(formals(optimize_pedigree_layout_v2),
+                     formals(optimize_pedigree_layout))
+    # Include unrelated founders, ties in the initial layout, and
+    # transitivity constraints among members of a large sibling group.
+    family <- data.frame(id = c(paste0("S", 1:6), "X", "Y", "Z"),
+                         mother = c(rep("A", 6), "S1", "S2", NA),
+                         father = c(rep("B", 6), "P", "Q", NA))
+    graph <- make_graph(family, infer_from_names = FALSE)$graph
+    n <- igraph::vcount(graph)
+    initial <- ggraph::create_layout(graph, layout = "manual",
+                                    x = seq_len(n) %% 3, y = numeric(n))
+    for (seed in c(1L, 42L)) {
+        args <- list(graph = graph, layout = initial, seed = seed, n_orders = 12L,
+                     node_spacing = 0.8, spouse_spacing = 1.7)
+        reference <- do.call(optimize_pedigree_layout, args)
+        result <- do.call(optimize_pedigree_layout_v2, args)
+        expect_s3_class(result, "layout_ggraph")
+        expect_identical(result$name, reference$name)
+        expect_equal(result$x, reference$x)
+        expect_equal(result$y, reference$y)
+        for (attribute in c("edge_length", "orders_tested", "solver_status")) {
+            expect_equal(attr(result, attribute), attr(reference, attribute))
+        }
+        check_constraints(graph, result, 0.8, 1.7)
+    }
+})
+
+test_that("v2 preserves spacing at shared heights and caller RNG behavior", {
+    for (h in c(0, 0.25, 1)) {
+        graph <- make_graph(example_family(), couple_height = h,
+                            infer_from_names = FALSE)$graph
+        set.seed(319)
+        before <- .Random.seed
+        result <- optimize_pedigree_layout_v2(graph, seed = 12L, n_orders = 50L)
+        expect_identical(.Random.seed, before)
+        check_constraints(graph, result, 1, 1)
+
+        # With seed = NULL, even repeated orders consume random draws.
+        reference <- optimize_pedigree_layout(graph, seed = NULL, n_orders = 80L)
+        after <- .Random.seed
+        set.seed(319)
+        actual <- optimize_pedigree_layout_v2(graph, seed = NULL, n_orders = 80L)
+        expect_identical(.Random.seed, after)
+        expect_equal(actual$x, reference$x)
+        expect_equal(attr(actual, "orders_tested"), attr(reference, "orders_tested"))
+    }
+})
+
+test_that("v2 handles founders and rejects impossible or invalid layouts", {
+    founders <- data.frame(id = c("A", "B"), mother = NA, father = NA)
+    graph <- make_graph(founders, infer_from_names = FALSE)$graph
+    expect_equal(attr(optimize_pedigree_layout_v2(graph), "edge_length"), 0)
+    expect_error(optimize_pedigree_layout_v2(graph, n_orders = 0), "positive integer")
+    expect_error(optimize_pedigree_layout_v2(graph, nloptr_args = list(x0 = 0)),
+                 "unsupported argument")
+    family <- data.frame(id = c("C", "D", "E"), mother = "A", father = "B")
+    graph <- make_graph(family, couple_height = 1, infer_from_names = FALSE)$graph
+    expect_error(optimize_pedigree_layout_v2(graph), "more than two children")
+})
+
+test_that("v2 reuses equivalent default fits and honors custom solver calls", {
+    calls <- 0L
+    testthat::local_mocked_bindings(
+        nloptr = function(x0, eval_f, opts, ...) {
+            calls <<- calls + 1L
+            list(solution = x0, status = 1L)
+        },
+        .package = "nloptr"
+    )
+    family <- data.frame(id = "C", mother = "A", father = "B")
+    graph <- make_graph(family, infer_from_names = FALSE)$graph
+    result <- optimize_pedigree_layout_v2(graph, n_orders = 10L)
+    expect_equal(attr(result, "orders_tested"), 2L)
+    expect_equal(calls, 1L)
+    calls <- 0L
+    optimize_pedigree_layout_v2(graph, n_orders = 10L,
+                                nloptr_args = list(opts = list(maxeval = 20L)))
+    expect_equal(calls, 2L)
 })

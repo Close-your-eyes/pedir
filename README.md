@@ -74,6 +74,13 @@ layout <- optimize_pedigree_layout(pedigree$graph)
 plot_graph(layout)
 ```
 
+For faster layout calculations, especially with wide generations, use
+`layout <- optimize_pedigree_layout_v2(pedigree$graph)`. It accepts the
+same arguments and returns the same layout format. The original function
+remains available and is still used by `pedigree_from_df()`. To time both
+versions on the same inputs, run `Rscript tools/benchmark-layout.R` from
+the package root.
+
 To draw boxed labels instead of plain text, use `label_geom = "label"`:
 
 ```r
